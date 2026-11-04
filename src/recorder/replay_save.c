@@ -98,8 +98,10 @@ static void* replay_save_thread(void *userdata) {
         const int ret = av_write_frame(self->recording_output.av_format_context, &av_packet);
         if(ret >= 0)
             gsr_av_format_context_mark_packet_written(self->recording_output.av_format_context);
-        else
+        else {
             gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to write frame index %d to muxer, reason: %s (%d)", av_packet.stream_index, gsr_av_error_to_string(ret), ret);
+            success = false;
+        }
 
         free(replay_packet_data);
 
@@ -108,7 +110,8 @@ static void* replay_save_thread(void *userdata) {
             break;
     }
 
-    gsr_recording_output_stop(&self->recording_output);
+    if(!gsr_recording_output_stop(&self->recording_output))
+        success = false;
 
     self->success = success;
     gsr_replay_save_cleanup(self);

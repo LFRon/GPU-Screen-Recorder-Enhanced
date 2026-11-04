@@ -959,8 +959,8 @@ static void gsr_recorder_stop_recording(gsr_recorder *self) {
     bool final_replay_save_result = false;
     const char *final_replay_save_output_filepath = NULL;
     if(gsr_replay_save_join(&self->replay_save, &final_replay_save_result, &final_replay_save_output_filepath)) {
-        if(final_replay_save_output_filepath[0] != '\0' && self->callbacks.replay_saved)
-            self->callbacks.replay_saved(final_replay_save_output_filepath, self->callbacks.userdata);
+        if(self->callbacks.replay_saved)
+            self->callbacks.replay_saved(final_replay_save_output_filepath[0] == '\0' || !final_replay_save_result ? NULL : final_replay_save_output_filepath, self->callbacks.userdata);
     }
 
     gsr_plugins_deinit(&self->plugins);
