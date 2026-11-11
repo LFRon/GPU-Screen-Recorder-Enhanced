@@ -591,15 +591,23 @@ static bool gsr_capture_v4l2_map_buffer(gsr_capture_v4l2 *self, const struct v4l
 
                 if(!self->dma_image[i]) {
                     self->yuyv_conversion_fallback = true;
-                    self->dma_image[i] = self->params.egl->eglCreateImage(self->params.egl->egl_display, 0, EGL_LINUX_DMA_BUF_EXT, NULL, (intptr_t[]) {
-                        EGL_WIDTH, fmt->fmt.pix.width,
-                        EGL_HEIGHT, fmt->fmt.pix.height,
-                        EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_RG88,
-                        EGL_DMA_BUF_PLANE0_FD_EXT, self->dmabuf_fd[i],
-                        EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
-                        EGL_DMA_BUF_PLANE0_PITCH_EXT, fmt->fmt.pix.bytesperline,
-                        EGL_NONE
-                    });
+                    /*
+                        The yuyv shaders read Y from .r and U/V from .g, i.e. byte 0 -> R, byte 1 -> G.
+                        By the drm fourcc spec that is DRM_FORMAT_GR88. The nvidia driver imports DRM_FORMAT_RG88 with that layout,
+                        while mesa (amd/intel) rejects DRM_FORMAT_RG88 and only accepts DRM_FORMAT_GR88. Try RG88 first to keep the existing nvidia behavior.
+                    */
+                    const uint32_t yuyv_fallback_formats[] = { DRM_FORMAT_RG88, DRM_FORMAT_GR88 };
+                    for(size_t format_index = 0; format_index < sizeof(yuyv_fallback_formats) / sizeof(yuyv_fallback_formats[0]) && !self->dma_image[i]; ++format_index) {
+                        self->dma_image[i] = self->params.egl->eglCreateImage(self->params.egl->egl_display, 0, EGL_LINUX_DMA_BUF_EXT, NULL, (intptr_t[]) {
+                            EGL_WIDTH, fmt->fmt.pix.width,
+                            EGL_HEIGHT, fmt->fmt.pix.height,
+                            EGL_LINUX_DRM_FOURCC_EXT, yuyv_fallback_formats[format_index],
+                            EGL_DMA_BUF_PLANE0_FD_EXT, self->dmabuf_fd[i],
+                            EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+                            EGL_DMA_BUF_PLANE0_PITCH_EXT, fmt->fmt.pix.bytesperline,
+                            EGL_NONE
+                        });
+                    }
 
                     if(!self->dma_image[i]) {
                         gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_v4l2_map_buffer: eglCreateImage failed, error: %d", self->params.egl->eglGetError());
