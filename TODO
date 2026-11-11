@@ -440,3 +440,11 @@ Add IPC to change the monitor that is being recorded (or add/remove capture targ
 There is a risk that systems with multiple gpus and the same port connection has the same name for -w.
 
 Improve recording multiple sources. The capture source for those should only update when there is an update (when recording with -fm content).
+
+On nvidia x11 use randr list providers to check if proprietary driver or modesetting.
+
+Webcam glitches on nvidia with yuv on the laptop.
+
+Use vulkan compute for rgb to yuv. That runs separately from the game and can do 4k rgb to yuv in less than 1ms.
+
+Retry with vulkan video encoding if nvenc is not available on nvidia.
