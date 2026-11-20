@@ -1,6 +1,7 @@
 #include "../../include/recorder/audio_capture.h"
 #include "../../include/recorder/error.h"
 #include "../../include/recorder/audio_codec.h"
+#include "../../include/recorder/audio_resampler.h"
 #include "../../include/utils.h"
 #include "../../include/log.h"
 
@@ -11,9 +12,11 @@
 
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
-#include <libswresample/swresample.h>
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
+
+#define AUDIO_MAX_MISSING_FRAMES_WITHOUT_DATA 5
+#define AUDIO_MAX_EXCESS_FRAMES 3
 
 int gsr_audio_init_filter_graph(AVCodecContext *audio_codec_context, AVFilterGraph **graph, AVFilterContext **sink, AVFilterContext **src_filter_ctx, size_t num_sources) {
     char ch_layout[64];
@@ -149,6 +152,65 @@ fail:
     return err;
 }
 
+static void audio_device_send_frame(gsr_audio_capture *self, gsr_audio_track *track, gsr_audio_device_capture *device) {
+    if(track->graph) {
+        // TODO: av_buffersrc_add_frame
+        if(av_buffersrc_write_frame(device->src_filter_ctx, device->frame) < 0)
+            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to add audio frame to filter");
+    } else {
+        if(avcodec_send_frame(track->codec_context, device->frame) >= 0) {
+            // TODO: Move to separate thread because this could write to network (for example when livestreaming)
+            gsr_encoder_receive_packets(self->encoder, track->codec_context, device->frame->pts, track->stream_index);
+        } else {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to encode audio");
+        }
+        track->pts += track->codec_context->frame_size;
+    }
+
+    device->frame->pts += track->codec_context->frame_size;
+}
+
+static bool audio_device_send_resampled_frames(gsr_audio_capture *self, gsr_audio_track *track, gsr_audio_device_capture *device, gsr_audio_resampler *resampler) {
+    while(gsr_audio_resampler_has_frame(resampler)) {
+        // The frame has to be made writable again if the frame was already sent to the audio filter because the audio filter only references
+        // the frame data instead of copying it. Without this the sent frames data would be overwritten with the new audio data.
+        if(av_frame_make_writable(device->frame) < 0) {
+            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to make audio frame writable");
+            return false;
+        }
+
+        if(!gsr_audio_resampler_read_frame(resampler, device->frame))
+            return false;
+
+        pthread_mutex_lock(&self->filter_mutex);
+        audio_device_send_frame(self, track, device);
+        pthread_mutex_unlock(&self->filter_mutex);
+    }
+    return true;
+}
+
+static int64_t audio_device_get_num_missing_frames(int64_t num_missing_samples, int frame_size, bool got_audio_data, bool has_sound_device) {
+    int64_t num_missing_frames = num_missing_samples > 0 ? num_missing_samples / frame_size : 0;
+    if(got_audio_data)
+        num_missing_frames = num_missing_frames > 1 ? num_missing_frames - 1 : 0;
+
+    if(!has_sound_device)
+        return num_missing_frames < 1 ? 1 : num_missing_frames;
+
+    if((num_missing_frames >= 1 && got_audio_data) || num_missing_frames >= AUDIO_MAX_MISSING_FRAMES_WITHOUT_DATA)
+        return num_missing_frames;
+
+    return 0;
+}
+
+static bool audio_device_write_silence(gsr_audio_resampler *resampler, const uint8_t *empty_audio, int frame_size, int64_t num_frames) {
+    for(int64_t i = 0; i < num_frames; ++i) {
+        if(!gsr_audio_resampler_write(resampler, empty_audio, frame_size))
+            return false;
+    }
+    return true;
+}
+
 static void* audio_device_thread(void *userdata) {
     const gsr_audio_device_thread_userdata *thread_userdata = userdata;
     gsr_audio_capture *self = thread_userdata->audio_capture;
@@ -156,42 +218,21 @@ static void* audio_device_thread(void *userdata) {
     gsr_audio_device_capture *device = thread_userdata->device;
     gsr_recording_clock *clock = self->clock;
     const atomic_int *running = self->running;
+    const bool has_sound_device = device->sound_device.handle != NULL;
+
+    const int frame_size = track->codec_context->frame_size;
+    const int sample_rate = track->codec_context->sample_rate;
+    const double frame_duration_seconds = (double)frame_size / (double)sample_rate;
+    const int64_t frame_duration_us = llround(frame_duration_seconds * 1000000.0);
 
     const enum AVSampleFormat sound_device_sample_format = audio_format_to_sample_format(audio_codec_context_get_audio_format(track->codec_context));
-    /* TODO: Always do conversion for now. This fixes issue with stuttering audio on pulseaudio with opus + multiple audio sources merged */
-    const bool needs_audio_conversion = true;
-    SwrContext *swr = NULL;
-    if(needs_audio_conversion) {
-        swr = swr_alloc();
-        if(!swr) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "failed to create SwrContext");
-            return NULL;
-        }
-        #if LIBAVUTIL_VERSION_MAJOR <= 56
-        av_opt_set_channel_layout(swr, "in_channel_layout", AV_CH_LAYOUT_STEREO, 0);
-        av_opt_set_channel_layout(swr, "out_channel_layout", AV_CH_LAYOUT_STEREO, 0);
-        #elif LIBAVUTIL_VERSION_MAJOR >= 59
-        av_opt_set_chlayout(swr, "in_chlayout", &track->codec_context->ch_layout, 0);
-        av_opt_set_chlayout(swr, "out_chlayout", &track->codec_context->ch_layout, 0);
-        #else
-        av_opt_set_chlayout(swr, "in_channel_layout", &track->codec_context->ch_layout, 0);
-        av_opt_set_chlayout(swr, "out_channel_layout", &track->codec_context->ch_layout, 0);
-        #endif
-        av_opt_set_int(swr, "in_sample_rate", track->codec_context->sample_rate, 0);
-        av_opt_set_int(swr, "out_sample_rate", track->codec_context->sample_rate, 0);
-        av_opt_set_sample_fmt(swr, "in_sample_fmt", sound_device_sample_format, 0);
-        av_opt_set_sample_fmt(swr, "out_sample_fmt", track->codec_context->sample_fmt, 0);
-        swr_init(swr);
-    }
-
-    const double audio_fps = (double)track->codec_context->sample_rate / (double)track->codec_context->frame_size;
-    const int64_t timeout_ms = llround(1000.0 / audio_fps);
-    const double timeout_sec = 1000.0 / audio_fps / 1000.0;
-    int64_t num_received_frames = 0;
+    gsr_audio_resampler resampler;
+    if(!gsr_audio_resampler_init(&resampler, track->codec_context, sound_device_sample_format))
+        return NULL;
 
     /* The sound device is opened before the recording starts, so it can contain old audio from before the recording started.
        Discard it so the recording doesn't start with old audio. */
-    if(device->sound_device.handle)
+    if(has_sound_device)
         sound_device_flush(&device->sound_device);
 
     while(atomic_load(running)) {
@@ -199,37 +240,18 @@ static void* audio_device_thread(void *userdata) {
         int sound_buffer_size = -1;
         double latency_seconds = 0.0;
         const double time_before_read_seconds = clock_get_monotonic_seconds();
-        if(device->sound_device.handle) {
-            sound_buffer_size = sound_device_read_next_chunk(&device->sound_device, &sound_buffer, timeout_sec * 2.0, &latency_seconds);
-        }
+        if(has_sound_device)
+            sound_buffer_size = sound_device_read_next_chunk(&device->sound_device, &sound_buffer, frame_duration_seconds * 2.0, &latency_seconds);
 
         const bool got_audio_data = sound_buffer_size >= 0;
-        //fprintf(stderr, "got audio data: %s\n", got_audio_data ? "yes" : "no");
-        //fprintf(stderr, "time to read: %f, %s, %f\n", time_to_read_seconds, got_audio_data ? "yes" : "no", timeout_sec);
         const double this_audio_frame_time = gsr_recording_clock_get_time(clock) - latency_seconds;
 
         if(gsr_recording_clock_is_paused(clock)) {
-            if(!device->sound_device.handle)
-                av_usleep(timeout_ms * 1000);
+            if(!has_sound_device)
+                av_usleep(frame_duration_us);
 
             continue;
         }
-
-        int ret = av_frame_make_writable(device->frame);
-        if (ret < 0) {
-            gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to make audio frame writable");
-            break;
-        }
-
-        // TODO: Is this |received_audio_time| really correct?
-        const int64_t num_expected_frames = floor((this_audio_frame_time - gsr_recording_clock_get_start_time(clock)) / timeout_sec);
-        int64_t num_missing_frames = num_expected_frames > num_received_frames ? num_expected_frames - num_received_frames : 0;
-
-        if(got_audio_data)
-            num_missing_frames = num_missing_frames > 1 ? num_missing_frames - 1 : 0;
-
-        if(!device->sound_device.handle)
-            num_missing_frames = num_missing_frames < 1 ? 1 : num_missing_frames;
 
         // Fucking hell is there a better way to do this? I JUST WANT TO KEEP VIDEO AND AUDIO SYNCED HOLY FUCK I WANT TO KILL MYSELF NOW.
         // THIS PIECE OF SHIT WANTS EMPTY FRAMES OTHERWISE VIDEO PLAYS TOO FAST TO KEEP UP WITH AUDIO OR THE AUDIO PLAYS TOO EARLY.
@@ -238,92 +260,38 @@ static void* audio_device_thread(void *userdata) {
         // videos because bad software such as video editing software and VLC do not support variable frame rate software,
         // despite nvidia shadowplay and xbox game bar producing variable frame rate videos.
         // So we have to make sure we produce frames at the same relative rate as the video.
-        if((num_missing_frames >= 1 && got_audio_data) || num_missing_frames >= 5 || !device->sound_device.handle) {
-            // Fill the missing frames with silence. Duplicating the previous audio frame to fill the gap instead
-            // sounds like a stutter and it's especially noticeable at the start of the recording when the audio device
-            // hasn't started to deliver audio at a stable rate yet, which repeats the first audio frame multiple times.
-            if(needs_audio_conversion)
-                swr_convert(swr, &device->frame->data[0], track->codec_context->frame_size, (const uint8_t**)&self->empty_audio, track->codec_context->frame_size);
-            else
-                device->frame->data[0] = self->empty_audio;
+        // Fill the missing frames with silence. Duplicating the previous audio frame to fill the gap instead
+        // sounds like a stutter and it's especially noticeable at the start of the recording when the audio device
+        // hasn't started to deliver audio at a stable rate yet, which repeats the first audio frame multiple times.
+        const double num_expected_samples = (this_audio_frame_time - gsr_recording_clock_get_start_time(clock)) * sample_rate;
+        const int64_t num_missing_samples = (int64_t)floor(num_expected_samples) - gsr_audio_resampler_get_num_output_samples(&resampler);
+        const int64_t num_missing_frames = audio_device_get_num_missing_frames(num_missing_samples, frame_size, got_audio_data, has_sound_device);
+        if(!audio_device_write_silence(&resampler, self->empty_audio, frame_size, num_missing_frames))
+            break;
 
-            // TODO: Check if duplicate frame can be saved just by writing it with a different pts instead of sending it again
-            pthread_mutex_lock(&self->filter_mutex);
-            for(int i = 0; i < num_missing_frames; ++i) {
-                if(track->graph) {
-                    // TODO: av_buffersrc_add_frame
-                    if(av_buffersrc_write_frame(device->src_filter_ctx, device->frame) < 0) {
-                        gsr_log(GSR_LOG_LEVEL_ERROR, "failed to add audio frame to filter");
-                    }
-                } else {
-                    ret = avcodec_send_frame(track->codec_context, device->frame);
-                    if(ret >= 0) {
-                        // TODO: Move to separate thread because this could write to network (for example when livestreaming)
-                        gsr_encoder_receive_packets(self->encoder, track->codec_context, device->frame->pts, track->stream_index);
-                    } else {
-                        gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to encode audio");
-                    }
-                    track->pts += track->codec_context->frame_size;
-                }
-
-                device->frame->pts += track->codec_context->frame_size;
-                num_received_frames++;
-            }
-            pthread_mutex_unlock(&self->filter_mutex);
+        if(got_audio_data) {
+            const double num_excess_samples = gsr_audio_resampler_get_num_output_samples(&resampler) - num_expected_samples;
+            gsr_audio_resampler_compensate_drift(&resampler, num_excess_samples);
+            const bool drop_audio = num_excess_samples >= frame_size * AUDIO_MAX_EXCESS_FRAMES;
+            if(!drop_audio && !gsr_audio_resampler_write(&resampler, sound_buffer, frame_size))
+                break;
         }
 
-        if(!device->sound_device.handle) {
-            av_usleep(timeout_ms * 1000);
-        } else if(got_audio_data) {
-            // The frame has to be made writable again if the frame was already sent to the audio filter above (when filling missing frames)
-            // because the audio filter only references the frame data instead of copying it. Without this the sent frames data would be
-            // overwritten with the audio data below, causing the audio to repeat instead of the missing frames being silent.
-            ret = av_frame_make_writable(device->frame);
-            if (ret < 0) {
-                gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to make audio frame writable");
-                break;
-            }
+        if(!audio_device_send_resampled_frames(self, track, device, &resampler))
+            break;
 
-            // TODO: Instead of converting audio, get float audio from alsa. Or does alsa do conversion internally to get this format?
-            if(needs_audio_conversion)
-                swr_convert(swr, &device->frame->data[0], track->codec_context->frame_size, (const uint8_t**)&sound_buffer, track->codec_context->frame_size);
-            else
-                device->frame->data[0] = (uint8_t*)sound_buffer;
-
-            pthread_mutex_lock(&self->filter_mutex);
-
-            if(track->graph) {
-                // TODO: av_buffersrc_add_frame
-                if(av_buffersrc_write_frame(device->src_filter_ctx, device->frame) < 0) {
-                    gsr_log(GSR_LOG_LEVEL_ERROR, "failed to add audio frame to filter");
-                }
-            } else {
-                ret = avcodec_send_frame(track->codec_context, device->frame);
-                if(ret >= 0) {
-                    // TODO: Move to separate thread because this could write to network (for example when livestreaming)
-                    gsr_encoder_receive_packets(self->encoder, track->codec_context, device->frame->pts, track->stream_index);
-                } else {
-                    gsr_log(GSR_LOG_LEVEL_ERROR, "Failed to encode audio");
-                }
-                track->pts += track->codec_context->frame_size;
-            }
-
-            device->frame->pts += track->codec_context->frame_size;
-            num_received_frames++;
-            pthread_mutex_unlock(&self->filter_mutex);
-        } else {
+        if(!has_sound_device) {
+            av_usleep(frame_duration_us);
+        } else if(!got_audio_data) {
             // TODO: Maybe sleep for time_to_sleep_until_next_frame/4? for better latency
-            const double time_after_read_seconds = clock_get_monotonic_seconds();
-            const double time_to_read_seconds = time_after_read_seconds - time_before_read_seconds;
-            const double time_to_sleep_until_next_frame = timeout_sec - time_to_read_seconds;
+            const double time_to_read_seconds = clock_get_monotonic_seconds() - time_before_read_seconds;
+            const double time_to_sleep_until_next_frame = frame_duration_seconds - time_to_read_seconds;
             if(time_to_sleep_until_next_frame > 0.0)
                 av_usleep(time_to_sleep_until_next_frame * 1000ULL * 1000ULL);
         }
     }
 
-    if(swr)
-        swr_free(&swr);
-
+    gsr_audio_resampler_deinit(&resampler);
     return NULL;
 }
 

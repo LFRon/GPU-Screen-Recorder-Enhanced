@@ -41,6 +41,7 @@ src = [
     'src/recorder/capture_setup.c',
     'src/recorder/audio_input.c',
     'src/recorder/audio_capture.c',
+    'src/recorder/audio_resampler.c',
     'src/recorder/recording_clock.c',
     'src/recorder/muxer.c',
     'src/recorder/replay_save.c',
