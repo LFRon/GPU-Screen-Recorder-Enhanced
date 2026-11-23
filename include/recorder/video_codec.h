@@ -9,6 +9,7 @@
 #include <libavcodec/avcodec.h>
 
 int video_quality_to_h264_equivalent_qp(gsr_video_quality video_quality);
+int video_codec_get_qp(enum AVCodecID codec_id, gsr_video_quality video_quality, bool hdr);
 enum AVPixelFormat get_pixel_format(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr_pixel_format pixel_format, bool use_software_video_encoder);
 
 AVCodecContext* create_video_codec_context(enum AVPixelFormat pix_fmt, const AVCodec *codec, const gsr_egl *egl, const gsr_recorder_settings *settings, int width, int height);

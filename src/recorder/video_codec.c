@@ -33,10 +33,21 @@ static int video_quality_to_codec_quality_value(enum AVCodecID codec_id, gsr_vid
     }
 }
 
-static int vbr_get_quality_parameter(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr) {
+static float get_hdr_qp_multiplier(enum AVCodecID codec_id) {
     // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    return video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply;
+    const float multiplier = 8.0f/10.0f;
+    switch(codec_id) {
+        case AV_CODEC_ID_H264:
+        case AV_CODEC_ID_HEVC:
+            return multiplier;
+        default:
+            return multiplier * 0.7f;
+    }
+}
+
+int video_codec_get_qp(enum AVCodecID codec_id, gsr_video_quality video_quality, bool hdr) {
+    const float qp_multiply = hdr ? get_hdr_qp_multiplier(codec_id) : 1.0f;
+    return video_quality_to_codec_quality_value(codec_id, video_quality) * qp_multiply;
 }
 
 AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVCodec *codec, const gsr_egl *egl, const gsr_recorder_settings *settings, int width, int height) {
@@ -94,7 +105,7 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
         codec_context->rc_buffer_size = codec_context->bit_rate;//codec_context->bit_rate / 10;
         codec_context->rc_initial_buffer_occupancy = 0;//codec_context->bit_rate;//codec_context->bit_rate * 1000;
     } else if(settings->bitrate_mode == GSR_BITRATE_MODE_VBR) {
-        const int quality = vbr_get_quality_parameter(codec_context, settings->video_quality, hdr);
+        const int quality = video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr);
         switch(settings->video_quality) {
             case GSR_VIDEO_QUALITY_MEDIUM:
                 codec_context->qmin = quality;
@@ -130,11 +141,8 @@ AVCodecContext *create_video_codec_context(enum AVPixelFormat pix_fmt, const AVC
         codec_context->mb_decision = 2;
 
     const bool uses_vaapi_encoder = !use_software_video_encoder && egl->gpu_info.vendor != GSR_GPU_VENDOR_NVIDIA && !video_codec_is_vulkan(settings->video_codec);
-    if(uses_vaapi_encoder && settings->bitrate_mode != GSR_BITRATE_MODE_CBR) {
-        // 8 bit / 10 bit = 80%, and increase it even more
-        const float quality_multiply = hdr ? (8.0f/10.0f * 0.7f) : 1.0f;
-        codec_context->global_quality = video_quality_to_codec_quality_value(codec_context->codec_id, settings->video_quality) * quality_multiply;
-    }
+    if(uses_vaapi_encoder && settings->bitrate_mode != GSR_BITRATE_MODE_CBR)
+        codec_context->global_quality = video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr);
 
     av_opt_set_int(codec_context->priv_data, "b_ref_mode", 0, 0);
     //av_opt_set_int(codec_context->priv_data, "cbr", true, 0);
@@ -239,18 +247,12 @@ static void dict_set_profile(AVCodecContext *codec_context, gsr_gpu_vendor vendo
     #endif
 }
 
-static void video_software_set_qp(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr, AVDictionary **options) {
-    // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    av_dict_set_int(options, "qp", video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply, 0);
-}
-
 bool open_video_software(AVCodecContext *codec_context, const gsr_recorder_settings *settings) {
     const bool hdr = video_codec_is_hdr(settings->video_codec);
     AVDictionary *options = NULL;
 
     if(settings->bitrate_mode == GSR_BITRATE_MODE_QP)
-        video_software_set_qp(codec_context, settings->video_quality, hdr, &options);
+        av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
     av_dict_set(&options, "preset", "veryfast", 0);
     av_dict_set(&options, "tune", "film", 0);
@@ -306,19 +308,13 @@ static void video_set_rc(gsr_video_codec video_codec, gsr_gpu_vendor vendor, gsr
     }
 }
 
-static void video_hardware_set_qp(AVCodecContext *codec_context, gsr_video_quality video_quality, bool hdr, AVDictionary **options) {
-    // 8 bit / 10 bit = 80%
-    const float qp_multiply = hdr ? 8.0f/10.0f : 1.0f;
-    av_dict_set_int(options, "qp", video_quality_to_codec_quality_value(codec_context->codec_id, video_quality) * qp_multiply, 0);
-}
-
 bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gsr_egl *egl, const gsr_recorder_settings *settings) {
     const gsr_color_depth color_depth = video_codec_to_bit_depth(settings->video_codec);
     const bool hdr = video_codec_is_hdr(settings->video_codec);
     AVDictionary *options = NULL;
 
     if(settings->bitrate_mode == GSR_BITRATE_MODE_QP)
-        video_hardware_set_qp(codec_context, settings->video_quality, hdr, &options);
+        av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
     video_set_rc(settings->video_codec, egl->gpu_info.vendor, settings->bitrate_mode, &options);
 

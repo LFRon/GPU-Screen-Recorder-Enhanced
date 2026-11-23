@@ -1,5 +1,6 @@
 #include "../../include/recorder/muxer.h"
 #include "../../include/recorder/audio_codec.h"
+#include "../../include/recorder/video_codec.h"
 #include "../../include/ffmpeg_utils.h"
 #include "../../include/utils.h"
 #include "../../include/log.h"
@@ -84,6 +85,9 @@ bool add_hdr_metadata_to_video_stream(gsr_capture *cap, AVStream *video_stream) 
 }
 
 void set_format_context_options(AVFormatContext *av_format_context) {
+    if(av_opt_find(av_format_context->priv_data, "movflags", NULL, 0, 0))
+        av_opt_set(av_format_context->priv_data, "movflags", "+use_metadata_tags", 0);
+
     if(LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(62, 6, 101)) {
         av_opt_set(av_format_context->priv_data, "use_editlist", "1", 0);
         const AVOption *opt = av_opt_find(av_format_context->priv_data, "movflags", NULL, 0, 0);
@@ -99,6 +103,27 @@ void set_format_context_options(AVFormatContext *av_format_context) {
             return;
 
         gsr_log(GSR_LOG_LEVEL_WARNING, "your FFmpeg version is known to be buggy (it doesn't have working hybrid_fragmented movflags). If you experience stutter in the mp4 file then update your FFmpeg to at least version 8 or record to a mkv file");
+    }
+}
+
+void add_video_encoding_metadata(AVFormatContext *av_format_context, const AVCodecContext *video_codec_context, const gsr_recorder_settings *settings) {
+    if(settings->exclude_metadata)
+        return;
+
+    const int qp = video_codec_get_qp(video_codec_context->codec_id, settings->video_quality, video_codec_is_hdr(settings->video_codec));
+    switch(settings->bitrate_mode) {
+        case GSR_BITRATE_MODE_QP:
+            av_dict_set(&av_format_context->metadata, "gsr_bitrate_mode", "qp", 0);
+            av_dict_set_int(&av_format_context->metadata, "gsr_qp", qp, 0);
+            break;
+        case GSR_BITRATE_MODE_VBR:
+            av_dict_set(&av_format_context->metadata, "gsr_bitrate_mode", "vbr", 0);
+            av_dict_set_int(&av_format_context->metadata, "gsr_qp", qp, 0);
+            break;
+        case GSR_BITRATE_MODE_CBR:
+            av_dict_set(&av_format_context->metadata, "gsr_bitrate_mode", "cbr", 0);
+            av_dict_set_int(&av_format_context->metadata, "gsr_video_bitrate", settings->video_bitrate, 0);
+            break;
     }
 }
 
@@ -187,6 +212,8 @@ bool gsr_recording_output_start(gsr_recording_output *self, const char *filename
         avformat_free_context(av_format_context);
         return false;
     }
+
+    add_video_encoding_metadata(av_format_context, video_codec_context, settings);
 
     AVDictionary *options = NULL;
     av_dict_set(&options, "strict", "experimental", 0);

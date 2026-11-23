@@ -25,6 +25,7 @@ typedef struct {
 AVStream* create_stream(AVFormatContext *av_format_context, AVCodecContext *codec_context);
 bool add_hdr_metadata_to_video_stream(gsr_capture *cap, AVStream *video_stream);
 void set_format_context_options(AVFormatContext *av_format_context);
+void add_video_encoding_metadata(AVFormatContext *av_format_context, const AVCodecContext *video_codec_context, const gsr_recorder_settings *settings);
 /* Returns false on failure */
 bool av_write_header(AVFormatContext *av_format_context, const gsr_recorder_settings *settings);
 

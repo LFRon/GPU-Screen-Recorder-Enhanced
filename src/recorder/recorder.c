@@ -418,6 +418,7 @@ static int recorder_open_output(gsr_recorder *self) {
     }
 
     if(!self->settings.is_replaying) {
+        add_video_encoding_metadata(self->av_format_context, self->video_codec_context, &self->settings);
         if(!av_write_header(self->av_format_context, &self->settings))
             return GSR_ERROR_GENERIC;
     }
