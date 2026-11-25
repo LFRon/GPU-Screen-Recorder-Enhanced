@@ -349,6 +349,7 @@ bool open_video_hardware(AVCodecContext *codec_context, bool low_power, const gs
         //     av_dict_set(&options, "tune", "ll", 0);
         // }
         av_dict_set(&options, "tune", "ll", 0);
+        av_dict_set(&options, "delay", "0", 0);
         av_dict_set_int(&options, "forced-idr", 1, 0);
 
         switch(settings->tune) {
