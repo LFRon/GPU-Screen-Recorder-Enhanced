@@ -255,7 +255,7 @@ bool open_video_software(AVCodecContext *codec_context, const gsr_recorder_setti
         av_dict_set_int(&options, "qp", video_codec_get_qp(codec_context->codec_id, settings->video_quality, hdr), 0);
 
     av_dict_set(&options, "preset", "veryfast", 0);
-    av_dict_set(&options, "tune", "film", 0);
+    av_dict_set(&options, "tune", "zerolatency", 0);
     av_dict_set_int(&options, "forced-idr", 1, 0);
 
     if(codec_context->codec_id == AV_CODEC_ID_H264) {
