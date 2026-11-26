@@ -264,6 +264,8 @@ case $library in
 
         # ffmpeg ignores $CC and the same compiler as gpu-screen-recorder has to be
         # used because lto objects are not compatible between compilers.
+        # ffmpeg is not built with lto because gcc then skips the stack realignment for 32-byte aligned local arrays
+        # (LOCAL_ALIGNED_32), which randomly crashes the avx2 vp9 decoder depending on the stack alignment at startup.
         set -- --cc="$CC" \
             --pkg-config-flags=--static \
             --disable-debug \
@@ -273,7 +275,6 @@ case $library in
             --disable-doc \
             --disable-avdevice \
             --enable-pic \
-            --enable-lto \
             --enable-gpl \
             --enable-version3 \
             --enable-network \
