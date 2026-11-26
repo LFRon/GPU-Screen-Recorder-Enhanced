@@ -1,0 +1,6 @@
+[wrap-file]
+directory = SVT-AV1-v4.3.0
+source_url = https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.bz2
+source_filename = SVT-AV1-v4.3.0.tar.bz2
+source_hash = 9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d
+patch_directory = svt-av1

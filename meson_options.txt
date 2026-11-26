@@ -5,3 +5,5 @@ option('portal', type : 'boolean', value : true, description : 'Build with suppo
 option('app_audio', type : 'boolean', value : true, description : 'Build with support for recording a single audio source (-a app: option). Requires pipewire')
 option('plugin_examples', type : 'boolean', value : false, description : 'Build plugin examples')
 option('ffmpeg_static', type : 'boolean', value : false, description : 'Download FFmpeg and its dependencies and link them statically into gpu-screen-recorder instead of using the system ffmpeg. This makes GPU Screen Recorder work on GTX 1080 and older NVIDIA GPUs. Requires make, nasm, cmake and perl')
+option('ffmpeg_shared', type : 'boolean', value : false, description : 'Same as ffmpeg_static, but builds FFmpeg as shared libraries that are installed to <libdir>/gpu-screen-recorder/ffmpeg so that GPU Screen Recorder UI can use them as well')
+option('ffmpeg_decoding', type : 'boolean', value : false, description : 'Also build the FFmpeg decoders, demuxers and software encoders that GPU Screen Recorder UI needs to play and edit videos. Requires ffmpeg_shared, ninja and a C++ compiler')

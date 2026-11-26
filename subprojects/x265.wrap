@@ -1,0 +1,6 @@
+[wrap-file]
+directory = x265_4.2
+source_url = https://downloads.videolan.org/pub/videolan/x265/x265_4.2.tar.gz
+source_filename = x265_4.2.tar.gz
+source_hash = 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210
+patch_directory = x265

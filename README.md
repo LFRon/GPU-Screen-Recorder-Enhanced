@@ -34,7 +34,7 @@ If you are running an Arch Linux based distro then you can find gpu screen recor
 If you are running another distro then you can run `sudo ./install.sh` to build and install GPU Screen Recorder from source, but you need to manually install the dependencies, as described below.
 When you run `install.sh` it will use the system FFmpeg version. Depending on your system FFmpeg version, older NVIDIA GPUs may not be supported (GTX 1080 or older).
 To fix this you can instead build GPU Screen Recorder with an FFmpeg patch that adds support for older NVIDIA GPUs, which you can do by using the `-Dffmpeg_static=true` meson option, for example:
-`meson setup --buildtype=release -Dffmpeg_static=false -Dstrip=true build`.
+`meson setup --buildtype=release -Dffmpeg_static=true -Dstrip=true build`.
 
 You can also install GPU Screen Recorder from [flathub](https://flathub.org/apps/details/com.dec05eba.gpu_screen_recorder), which is the easiest method
 to install GPU Screen Recorder on non-arch based distros (it includes both this CLI and the [UI version](https://git.dec05eba.com/gpu-screen-recorder-ui/about/)).
@@ -77,15 +77,19 @@ These are the dependencies needed to build GPU Screen Recorder:
 * vulkan-headers
 * linux-api-headers
 
-## Static FFmpeg build dependencies
-Only needed if you build GPU Screen Recorder with `-Dffmpeg_static=true` meson option
+## Static or shared FFmpeg build dependencies
+Only needed if you build GPU Screen Recorder with `-Dffmpeg_static=true` or `-Dffmpeg_shared=true` meson option
 * make
 * cmake
 * python3
 * nasm
 
-## Non-static FFmpeg build dependencies
-Only needed if you build GPU Screen Recorder with `-Dffmpeg_static=false` meson option
+These are also needed with the `-Dffmpeg_decoding=true` meson option:
+* ninja
+* a C++ compiler (g++ or clang++)
+
+## System FFmpeg build dependencies
+Only needed if you build GPU Screen Recorder without the `-Dffmpeg_static=true` or `-Dffmpeg_shared=true` meson option
 * ffmpeg (libavcodec, libavformat, libavutil, libswresample, libavfilter)
 
 ## Optional dependencies
@@ -117,6 +121,10 @@ The `-Dffmpeg_static=true` meson option (disabled by default) downloads ffmpeg a
 This removes the runtime dependency on the system ffmpeg and on all of those libraries. `make`, `nasm`, `cmake` and `python3` are needed to build them and the first `meson setup` takes a few minutes longer because of it.
 
 This uses the same ffmpeg version as the GPU Screen Recorder flatpak, including the patch that makes nvenc negotiate the NVENC API version at runtime instead of at build time, which makes nvidia video encoding work on drivers down to 470.57.02 (Kepler) while still supporting AV1 and the RTX 5000 series.
+
+## Building with a shared ffmpeg
+The `-Dffmpeg_shared=true` meson option (disabled by default) builds the same ffmpeg with the same patches as `-Dffmpeg_static=true`, but as shared libraries that are installed to `<libdir>/gpu-screen-recorder/ffmpeg` so that [GPU Screen Recorder UI](https://git.dec05eba.com/gpu-screen-recorder-ui/about/) can use them as well. The libraries that ffmpeg depends on are still linked statically into the ffmpeg libraries.\
+GPU Screen Recorder UI also needs to decode videos, which you can add with the `-Dffmpeg_decoding=true` meson option. This also builds dav1d, x265, SVT-AV1 and libvpx for software video decoding and encoding.
 
 # How to use
 Run `gpu-screen-recorder --help` to see all options and run `man gpu-screen-recorder` to see more detailed explanations for the options and also examples.\

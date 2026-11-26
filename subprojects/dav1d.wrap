@@ -1,0 +1,7 @@
+[wrap-file]
+directory = dav1d
+source_url = https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz
+source_filename = dav1d-1.5.4.tar.xz
+source_hash = 686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5
+lead_directory_missing = true
+patch_directory = dav1d
