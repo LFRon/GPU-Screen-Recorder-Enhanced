@@ -274,7 +274,13 @@ This should work fine on AMD/Intel X11 or Wayland. On Nvidia X11 G-SYNC only wor
 For example it can cause your computer to freeze when recording certain games.
 
 # License
-This software is licensed under GPL-3.0-only, see the LICENSE file for more information.
+This software is licensed under GPL-3.0-only, see the LICENSE file for more information.\
+`external/NvFBC.h` is licensed under `MIT`, see `external_licenses/LICENSE-NvFBC`.\
+`external/nvEncodeAPI.h` is licensed under `MIT`, see `external_licenses/LICENSE-nvEncodeAPI`.\
+`external/stb_image_write.h` is licensed under `MIT` or public domain, see `external_licenses/LICENSE-stb_image_write`.\
+`external/sj.h` is public domain, see `external_licenses/LICENSE-sj`.\
+The Wayland protocol files under `protocol/` are licensed under `MIT`, see `external_licenses/LICENSE-wayland-protocols`.\
+When building with `-Dffmpeg_static=true` or `-Dffmpeg_shared=true` the licenses of FFmpeg and the libraries it's built with are installed to `share/licenses/gpu-screen-recorder/<library>`.
 
 # Reporting bugs, contributing patches, questions or donation
 See [https://git.dec05eba.com/?p=about](https://git.dec05eba.com/?p=about).
