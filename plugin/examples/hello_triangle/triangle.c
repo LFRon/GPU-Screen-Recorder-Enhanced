@@ -1,3 +1,11 @@
+/*
+* Build:
+*   gcc -shared -fPIC -O2 triangle.c -o triangle.so -ldl $(pkg-config --cflags --libs gl)
+*
+* Use:
+*   gpu-screen-recorder -w screen -p ./triangle.so -o video.mp4
+*/
+
 #include <gsr/plugin.h>
 #include <stddef.h>
 #include <stdlib.h>
