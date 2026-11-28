@@ -448,3 +448,7 @@ Webcam glitches on nvidia with yuv on the laptop.
 Use vulkan compute for rgb to yuv. That runs separately from the game and can do 4k rgb to yuv in less than 1ms.
 
 Retry with vulkan video encoding if nvenc is not available on nvidia.
+
+In the flatpak dont hardcode com.dec05eba.gpu_screen_recorder, instead read /.flatpak-info "[Application]name=". Do that in all gsr programs, including the kms proxy.
+
+Read video_yuv444 in the ui and only show color compression for those codecs.
