@@ -15,6 +15,14 @@
 #include <X11/Xlib.h>
 #include <X11/extensions/Xrandr.h>
 
+#define NVFBC_RECREATE_RETRY_TIME_SECONDS 1.0
+
+typedef struct {
+    vec2i size;
+    uint32_t texture_index;
+    bool grabbed;
+} gsr_capture_nvfbc_frame;
+
 typedef struct {
     gsr_capture_nvfbc_params params;
     void *library;
@@ -28,12 +36,15 @@ typedef struct {
     NVFBC_TOGL_SETUP_PARAMS setup_params;
 
     bool supports_direct_cursor;
-    uint32_t width, height;
     NVFBC_TRACKING_TYPE tracking_type;
     uint32_t output_id;
     uint32_t tracking_width, tracking_height;
     vec2i capture_pos;
     vec2i capture_size;
+
+    gsr_capture_nvfbc_frame frame;
+    int pre_capture_result;
+
     bool nvfbc_needs_recreate;
     double nvfbc_dead_start;
 } gsr_capture_nvfbc;
@@ -190,8 +201,6 @@ static int gsr_capture_nvfbc_setup_handle(gsr_capture_nvfbc *self) {
         }
     }
 
-    self->width = self->tracking_width;
-    self->height = self->tracking_height;
     return 0;
 
     error_cleanup:
@@ -255,9 +264,25 @@ static gsr_monitor gsr_capture_nvfbc_get_monitor(gsr_capture_nvfbc *self) {
         return monitor;
 
     memset(&monitor, 0, sizeof(monitor));
-    monitor.size = (vec2i){ self->tracking_width, self->tracking_height };
+    monitor.size = self->frame.size;
     monitor.logical_size = monitor.size;
     return monitor;
+}
+
+static vec2i gsr_capture_nvfbc_update_capture_area(gsr_capture_nvfbc *self) {
+    const gsr_monitor monitor = gsr_capture_nvfbc_get_monitor(self);
+
+    vec2i video_size = monitor.size;
+    vec2i capture_pos = {0, 0};
+    if(self->params.region_size.x > 0 && self->params.region_size.y > 0) {
+        video_size = self->params.region_size;
+        capture_pos = self->params.region_position;
+    }
+
+    /* Nvfbc captures the x11 screen, which is scaled when the monitor is scaled, while the video is recorded unscaled */
+    self->capture_pos = gsr_monitor_drm_to_logical(&monitor, capture_pos);
+    self->capture_size = gsr_monitor_drm_to_logical(&monitor, video_size);
+    return video_size;
 }
 
 static int gsr_capture_nvfbc_start(gsr_capture *cap, gsr_capture_metadata *capture_metadata) {
@@ -298,18 +323,8 @@ static int gsr_capture_nvfbc_start(gsr_capture *cap, gsr_capture_metadata *captu
         goto error_cleanup;
     }
 
-    const gsr_monitor monitor = gsr_capture_nvfbc_get_monitor(self);
-
-    vec2i video_size = monitor.size;
-    vec2i capture_pos = {0, 0};
-    if(self->params.region_size.x > 0 && self->params.region_size.y > 0) {
-        video_size = self->params.region_size;
-        capture_pos = self->params.region_position;
-    }
-
-    /* Nvfbc captures the x11 screen, which is scaled when the monitor is scaled, while the video is recorded unscaled */
-    self->capture_pos = gsr_monitor_drm_to_logical(&monitor, capture_pos);
-    self->capture_size = gsr_monitor_drm_to_logical(&monitor, video_size);
+    self->frame.size = (vec2i){ self->tracking_width, self->tracking_height };
+    const vec2i video_size = gsr_capture_nvfbc_update_capture_area(self);
 
     if(self->params.output_resolution.x > 0 && self->params.output_resolution.y > 0) {
         self->params.output_resolution = scale_keep_aspect_ratio(video_size, self->params.output_resolution);
@@ -354,43 +369,37 @@ static bool gsr_capture_nvfbc_is_capture_monitor_connected(gsr_capture_nvfbc *se
     return capture_monitor_connected;
 }
 
-static int gsr_capture_nvfbc_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
-    gsr_capture_nvfbc *self = cap->priv;
+static int gsr_capture_nvfbc_try_recreate_session(gsr_capture_nvfbc *self) {
+    const double now = clock_get_monotonic_seconds();
+    if(now - self->nvfbc_dead_start < NVFBC_RECREATE_RETRY_TIME_SECONDS)
+        return 0;
 
-    const double nvfbc_recreate_retry_time_seconds = 1.0;
-    if(self->nvfbc_needs_recreate) {
-        const double now = clock_get_monotonic_seconds();
-        if(now - self->nvfbc_dead_start >= nvfbc_recreate_retry_time_seconds) {
-            self->nvfbc_dead_start = now;
-            /*
-                Do not attempt to recreate the nvfbc session if the monitor isn't turned on/connected.
-                This is to predict if the nvfbc session create below will fail since if it fails it leaks an x11 display (a bug in the nvidia driver).
-            */
-            if(!gsr_capture_nvfbc_is_capture_monitor_connected(self))
-                return 0;
+    self->nvfbc_dead_start = now;
+    /*
+        Do not attempt to recreate the nvfbc session if the monitor isn't turned on/connected.
+        This is to predict if the nvfbc session create below will fail since if it fails it leaks an x11 display (a bug in the nvidia driver).
+    */
+    if(!gsr_capture_nvfbc_is_capture_monitor_connected(self))
+        return 0;
 
-            gsr_capture_nvfbc_destroy_session_and_handle(self);
+    gsr_capture_nvfbc_destroy_session_and_handle(self);
 
-            if(gsr_capture_nvfbc_setup_handle(self) != 0) {
-                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_capture failed to recreate nvfbc handle, trying again in %f second(s)", nvfbc_recreate_retry_time_seconds);
-                return -1;
-            }
-
-            if(gsr_capture_nvfbc_setup_session(self) != 0) {
-                gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_capture failed to recreate nvfbc session, trying again in %f second(s)", nvfbc_recreate_retry_time_seconds);
-                return -1;
-            }
-
-            gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_nvfbc_capture: recreated nvfbc session after modeset recovery");
-            self->nvfbc_needs_recreate = false;
-        } else {
-            return 0;
-        }
+    if(gsr_capture_nvfbc_setup_handle(self) != 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_try_recreate_session: failed to recreate nvfbc handle, trying again in %f second(s)", NVFBC_RECREATE_RETRY_TIME_SECONDS);
+        return -1;
     }
 
-    const vec2i output_size = scale_keep_aspect_ratio(self->capture_size, capture_metadata->recording_size);
-    const vec2i target_pos = gsr_capture_get_target_position(output_size, capture_metadata);
+    if(gsr_capture_nvfbc_setup_session(self) != 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_try_recreate_session: failed to recreate nvfbc session, trying again in %f second(s)", NVFBC_RECREATE_RETRY_TIME_SECONDS);
+        return -1;
+    }
 
+    gsr_log(GSR_LOG_LEVEL_INFO, "gsr_capture_nvfbc_try_recreate_session: recreated nvfbc session after modeset recovery");
+    self->nvfbc_needs_recreate = false;
+    return 0;
+}
+
+static bool gsr_capture_nvfbc_grab_frame(gsr_capture_nvfbc *self, vec2i *frame_size) {
     NVFBC_FRAME_GRAB_INFO frame_info;
     memset(&frame_info, 0, sizeof(frame_info));
 
@@ -403,18 +412,63 @@ static int gsr_capture_nvfbc_capture(gsr_capture *cap, gsr_capture_metadata *cap
 
     NVFBCSTATUS status = self->nv_fbc_function_list.nvFBCToGLGrabFrame(self->nv_fbc_handle, &grab_params);
     if(status != NVFBC_SUCCESS) {
-        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_capture failed: %s (%d), recreating session after %f second(s)", self->nv_fbc_function_list.nvFBCGetLastErrorStr(self->nv_fbc_handle), status, nvfbc_recreate_retry_time_seconds);
+        gsr_log(GSR_LOG_LEVEL_ERROR, "gsr_capture_nvfbc_grab_frame failed: %s (%d), recreating session after %f second(s)", self->nv_fbc_function_list.nvFBCGetLastErrorStr(self->nv_fbc_handle), status, NVFBC_RECREATE_RETRY_TIME_SECONDS);
         self->nvfbc_needs_recreate = true;
         self->nvfbc_dead_start = clock_get_monotonic_seconds();
-        return 0;
+        return false;
     }
+
+    self->frame.texture_index = grab_params.dwTextureIndex;
+    *frame_size = (vec2i){ frame_info.dwWidth, frame_info.dwHeight };
+    return true;
+}
+
+static void gsr_capture_nvfbc_update_frame_size(gsr_capture_nvfbc *self, vec2i frame_size, gsr_color_conversion *color_conversion) {
+    if(frame_size.x <= 0 || frame_size.y <= 0)
+        return;
+
+    if(frame_size.x == self->frame.size.x && frame_size.y == self->frame.size.y)
+        return;
+
+    self->frame.size = frame_size;
+    gsr_capture_nvfbc_update_capture_area(self);
+    color_conversion->schedule_clear = true;
+}
+
+static void gsr_capture_nvfbc_pre_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
+    (void)capture_metadata;
+    gsr_capture_nvfbc *self = cap->priv;
+    self->frame.grabbed = false;
+    self->pre_capture_result = 0;
+
+    if(self->nvfbc_needs_recreate) {
+        self->pre_capture_result = gsr_capture_nvfbc_try_recreate_session(self);
+        if(self->nvfbc_needs_recreate)
+            return;
+    }
+
+    vec2i frame_size;
+    if(!gsr_capture_nvfbc_grab_frame(self, &frame_size))
+        return;
+
+    self->frame.grabbed = true;
+    gsr_capture_nvfbc_update_frame_size(self, frame_size, color_conversion);
+}
+
+static int gsr_capture_nvfbc_capture(gsr_capture *cap, gsr_capture_metadata *capture_metadata, gsr_color_conversion *color_conversion) {
+    gsr_capture_nvfbc *self = cap->priv;
+    if(!self->frame.grabbed)
+        return self->pre_capture_result;
+
+    const vec2i output_size = scale_keep_aspect_ratio(self->capture_size, capture_metadata->recording_size);
+    const vec2i target_pos = gsr_capture_get_target_position(output_size, capture_metadata);
 
     //self->params.egl->glFlush();
     //self->params.egl->glFinish();
 
-    gsr_color_conversion_draw(color_conversion, self->setup_params.dwTextures[grab_params.dwTextureIndex],
+    gsr_color_conversion_draw(color_conversion, self->setup_params.dwTextures[self->frame.texture_index],
         target_pos, output_size,
-        self->capture_pos, self->capture_size, (vec2i){self->width, self->height},
+        self->capture_pos, self->capture_size, self->frame.size,
         GSR_ROT_0, capture_metadata->flip, GSR_SOURCE_COLOR_BGR, false);
 
     //self->params.egl->glFlush();
@@ -466,6 +520,7 @@ gsr_capture* gsr_capture_nvfbc_create(const gsr_capture_nvfbc_params *params) {
         .start = gsr_capture_nvfbc_start,
         .tick = NULL,
         .should_stop = NULL,
+        .pre_capture = gsr_capture_nvfbc_pre_capture,
         .capture = gsr_capture_nvfbc_capture,
         .uses_external_image = NULL,
         .destroy = gsr_capture_nvfbc_destroy,
