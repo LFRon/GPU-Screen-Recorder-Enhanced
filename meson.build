@@ -65,6 +65,7 @@ src = [
     'src/plugins.c',
     'src/wayland_host_bridge.c',
     'src/dbus.c',
+    'src/shortcuts.c',
     'src/sound.c',
     'src/cli/main.c',
 ]

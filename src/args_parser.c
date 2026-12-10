@@ -208,7 +208,7 @@ static void usage_header(void) {
            "[-fallback-cpu-encoding yes|no] [-o <output_file>] [-ro <output_directory>] [-ffmpeg-opts <options>] [-ffmpeg-video-opts <options>] [-ffmpeg-audio-opts <options>] "
            " [-auth <token>] [--list-capture-options [card_path]] "
            "[--list-monitors] [--list-audio-devices] [--list-application-audio] [--list-v4l2-devices] [-write-first-frame-ts yes|no] [-low-power yes|no] "
-           "[-ipc <socket_path>] [-v yes|no] [-gl-debug yes|no] [-exclude-metadata yes|no] [--version] [-h|--help]\n", program_name);
+           "[-ipc <socket_path>] [-shortcuts yes|no] [-shortcuts-trigger <action>=<trigger>] [-v yes|no] [-gl-debug yes|no] [-exclude-metadata yes|no] [--version] [-h|--help]\n", program_name);
     fflush(stdout);
 }
 
@@ -302,6 +302,16 @@ static bool args_parser_set_values(args_parser *self) {
     self->settings.write_first_frame_ts = args_get_boolean_by_key(self->args, NUM_ARGS, "-write-first-frame-ts", false);
     self->settings.low_power = args_get_boolean_by_key(self->args, NUM_ARGS, "-low-power", false);
     self->settings.exclude_metadata = args_get_boolean_by_key(self->args, NUM_ARGS, "-exclude-metadata", false);
+    self->settings.shortcuts = args_get_boolean_by_key(self->args, NUM_ARGS, "-shortcuts", false);
+    const Arg *shortcut_triggers_arg = args_get_by_key(self->args, NUM_ARGS, "-shortcuts-trigger");
+    assert(shortcut_triggers_arg);
+    self->settings.shortcut_triggers = (const char**)shortcut_triggers_arg->values;
+    self->settings.num_shortcut_triggers = shortcut_triggers_arg->num_values;
+    if(!self->settings.shortcuts && self->settings.num_shortcut_triggers > 0) {
+        gsr_log(GSR_LOG_LEVEL_ERROR, "option -shortcuts-trigger requires option -shortcuts yes");
+        usage();
+        return false;
+    }
 
     self->settings.audio_bitrate = args_get_i64_by_key(self->args, NUM_ARGS, "-ab", 0);
     self->settings.audio_bitrate *= 1000LL;
@@ -608,6 +618,8 @@ args_parse_result args_parser_parse(args_parser *self, int argc, char **argv, co
     self->args[arg_index++] = (Arg){ .key = "-write-first-frame-ts",          .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
     self->args[arg_index++] = (Arg){ .key = "-low-power",                     .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
     self->args[arg_index++] = (Arg){ .key = "-exclude-metadata",              .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
+    self->args[arg_index++] = (Arg){ .key = "-shortcuts",                     .optional = true,  .list = false, .type = ARG_TYPE_BOOLEAN };
+    self->args[arg_index++] = (Arg){ .key = "-shortcuts-trigger",             .optional = true,  .list = true,  .type = ARG_TYPE_STRING  };
     self->args[arg_index++] = (Arg){ .key = "-ipc",                           .optional = true,  .list = false, .type = ARG_TYPE_STRING  };
     assert(arg_index == NUM_ARGS);
 

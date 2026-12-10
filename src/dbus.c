@@ -58,6 +58,11 @@ static const char* dict_value_type_to_string(dict_value_type type) {
     return "(unknown)";
 }
 
+void gsr_dbus_init_threads(void) {
+    if(!dbus_threads_init_default())
+        gsr_log(GSR_LOG_LEVEL_WARNING, "failed to initialize libdbus for multi-threaded use");
+}
+
 bool gsr_dbus_init(gsr_dbus *self, const char *screencast_restore_token) {
     memset(self, 0, sizeof(*self));
     dbus_error_init(&self->err);

@@ -1,4 +1,4 @@
-.TH GPU-SCREEN-RECORDER 1 "2026-10-22" "6.1.5" "GPU Screen Recorder Manual"
+.TH GPU-SCREEN-RECORDER 1 "2026-12-10" "6.2.1" "GPU Screen Recorder Manual"
 .SH NAME
 gpu-screen-recorder \- The fastest screen recording tool for Linux
 .SH SYNOPSIS
@@ -472,6 +472,45 @@ instead of only accepting signals. The socket is created when GPU Screen Recorde
 See the
 .B IPC
 section for the protocol. Has no effect when taking a screenshot.
+.TP
+.BI \-shortcuts " yes|no"
+Register global shortcuts through the xdg-desktop-portal GlobalShortcuts portal (default: no).
+.br
+The default shortcuts match the ones used by GPU Screen Recorder's other frontends:
+.B ALT+1
+starts/stops recording (or stops GPU Screen Recorder when there is no recording to start/stop),
+.B ALT+2
+pauses/resumes recording and
+.B ALT+3
+saves a replay.
+.br
+The desktop shows a dialog where the shortcuts can be changed when they are registered for the first time.
+.br
+All supported shortcut actions are declared with stable IDs so the portal can preserve the user's bindings across modes.
+Only the actions relevant for the current mode react, see the
+.B GLOBAL SHORTCUTS
+section.
+.br
+The GlobalShortcuts portal requires GPU Screen Recorder to have an application id. A desktop-entry or Flatpak launch already
+provides one. On host installs started from a terminal or from the installed systemd service, GPU Screen Recorder registers
+.B com.dec05eba.gpu_screen_recorder
+through the
+.B org.freedesktop.host.portal.Registry
+portal interface, using the installed desktop file. Older portals and missing desktop files can still cause the portal to refuse registration.
+.br
+If xdg-desktop-portal GlobalShortcuts is not available then a warning is printed and global shortcuts are disabled.
+Recording continues normally. Has no effect when taking a screenshot.
+.TP
+.BI \-shortcuts\-trigger " action=trigger"
+Preferred trigger for a global shortcut action, in the format described by the shortcuts XDG specification,
+for example
+.BR "save-replay=CTRL+F1" .
+Can be specified multiple times. This option requires
+.BR "\-shortcuts yes" .
+This overrides the default preferred trigger of the action.
+See the
+.B GLOBAL SHORTCUTS
+section for the available actions. Has no effect when taking a screenshot.
 .SS Output Options
 .TP
 .BI \-o " output"
@@ -549,6 +588,76 @@ Use
 .B pkill
 to send signals (e.g.,
 .BR "pkill -SIGUSR1 -f ""^gpu-screen-recorder""" ).
+.SH GLOBAL SHORTCUTS
+When
+.B \-shortcuts yes
+is used, GPU Screen Recorder registers global shortcuts through the xdg-desktop-portal
+.B org.freedesktop.portal.GlobalShortcuts
+portal. The shortcuts work regardless of which window has focus and they are handled by the desktop environment,
+so they also work while the terminal that started GPU Screen Recorder is not focused.
+.PP
+The shortcuts are registered asynchronously so the portal dialog that the desktop may show does not delay recording.
+All supported actions are declared with stable IDs, so bindings configured for one mode are preserved when GPU Screen
+Recorder is started in another mode. Only the actions relevant for the current mode react. The available shortcut actions are:
+.TP
+.B save-replay
+Save the entire replay buffer (replay mode only, default preferred trigger: ALT+3).
+.TP
+.B save-replay-10-seconds
+Save the last 10 seconds of the replay buffer (replay mode only).
+.TP
+.B save-replay-30-seconds
+Save the last 30 seconds of the replay buffer (replay mode only).
+.TP
+.B save-replay-1-minute
+Save the last minute of the replay buffer (replay mode only).
+.TP
+.B save-replay-5-minutes
+Save the last 5 minutes of the replay buffer (replay mode only).
+.TP
+.B save-replay-10-minutes
+Save the last 10 minutes of the replay buffer (replay mode only).
+.TP
+.B save-replay-30-minutes
+Save the last 30 minutes of the replay buffer (replay mode only).
+.TP
+.B toggle-pause
+Pause or resume the recording (not available in replay or live streaming mode, default preferred trigger: ALT+2).
+.TP
+.B toggle-replay-recording
+Start or stop a regular recording during replay/streaming. Requires the
+.B \-ro
+option (default preferred trigger: ALT+1).
+.TP
+.B start-replay-recording
+Start a regular recording during replay/streaming. Requires the
+.B \-ro
+option.
+.TP
+.B stop-replay-recording
+Stop a regular recording during replay/streaming. Requires the
+.B \-ro
+option.
+.TP
+.B stop
+Stop GPU Screen Recorder and save the recording. In replay mode nothing is saved.
+When
+.B toggle-replay-recording
+is not available this action uses ALT+1 as its default preferred trigger.
+.PP
+The desktop portal remembers the shortcuts that the user has assigned. When GPU Screen Recorder is started again,
+the existing shortcuts are reused instead of showing the configuration dialog again. Use the shortcut settings of the
+desktop environment to change or remove them.
+.PP
+The GlobalShortcuts portal only allows applications with an application id to register shortcuts. GPU Screen Recorder
+registers its desktop id with the portal Registry before creating the session when needed. If the installed desktop file
+is missing or the portal is too old, the application id may be empty and the portal refuses to register shortcuts.
+.PP
+If the desktop portal doesn't implement GlobalShortcuts (for example because the portal is too old or because the
+desktop doesn't support global shortcuts) then GPU Screen Recorder prints a warning and continues recording without
+global shortcuts. The existing signal and
+.B gsr\-cli
+control methods keep working.
 .SH IPC
 When the
 .B \-ipc

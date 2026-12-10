@@ -30,6 +30,9 @@ typedef struct {
     char *screencast_restore_token;
 } gsr_dbus;
 
+/* Initializes libdbus for multi-threaded use. Must be called before any thread uses libdbus. */
+void gsr_dbus_init_threads(void);
+
 /* Blocking. TODO: Make non-blocking */
 bool gsr_dbus_init(gsr_dbus *self, const char *screencast_restore_token);
 void gsr_dbus_deinit(gsr_dbus *self);

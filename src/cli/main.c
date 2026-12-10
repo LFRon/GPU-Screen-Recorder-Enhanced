@@ -9,6 +9,8 @@
 #include "../../include/recorder/replay_save.h"
 #include "../../include/recorder/error.h"
 #include "../../include/args_parser.h"
+#include "../../include/shortcuts.h"
+#include "../../include/dbus.h"
 #include "../../include/sound.h"
 #include "../../include/shader.h"
 #include "../../include/utils.h"
@@ -479,6 +481,21 @@ static int record(args_parser *arg_parser, gsr_windowing *windowing, gsr_capture
     if(!recorder)
         return error;
 
+    gsr_shortcuts *shortcuts = NULL;
+    if(arg_parser->settings.shortcuts) {
+        shortcuts = gsr_shortcuts_create(&arg_parser->settings, recorder);
+        if(!shortcuts) {
+            gsr_recorder_destroy(recorder, false);
+            recorder = NULL;
+            return GSR_ERROR_GENERIC;
+        }
+
+        if(!gsr_shortcuts_start(shortcuts)) {
+            gsr_shortcuts_destroy(shortcuts);
+            shortcuts = NULL;
+        }
+    }
+
     apply_pending_signals(recorder);
     if(!atomic_load(&running))
         gsr_recorder_stop(recorder);
@@ -498,6 +515,7 @@ static int record(args_parser *arg_parser, gsr_windowing *windowing, gsr_capture
     if(run_result == GSR_ERROR_OK)
         run_result = gsr_recorder_run(recorder);
 
+    gsr_shortcuts_destroy(shortcuts);
     gsr_ipc_complete_request(ipc, GSR_IPC_DEFERRED_REQUEST_STOP, true, arg_parser->settings.is_replaying ? NULL : arg_parser->settings.filename);
     gsr_ipc_stop(ipc);
     gsr_recorder_destroy(recorder, true);
@@ -648,6 +666,9 @@ static int run(args_parser *arg_parser) {
         if(ipc_arg->num_values > 0)
             gsr_log(GSR_LOG_LEVEL_WARNING, "option -ipc has no effect when taking a screenshot");
 
+        if(arg_parser->settings.shortcuts)
+            gsr_log(GSR_LOG_LEVEL_WARNING, "option -shortcuts has no effect when taking a screenshot");
+
         exit_code = gsr_error_to_exit_code(take_screenshot(arg_parser, &windowing, &capture_deps, &capture_sources, image_format));
     } else {
         exit_code = gsr_error_to_exit_code(record(arg_parser, &windowing, &capture_deps, &capture_sources, &audio_input_tracks, &ipc));
@@ -668,6 +689,7 @@ static int run(args_parser *arg_parser) {
 
 int main(int argc, char **argv) {
     setlocale(LC_ALL, "C"); /* Sigh... stupid C */
+    gsr_dbus_init_threads();
 #ifdef __GLIBC__
     mallopt(M_MMAP_THRESHOLD, 65536);
 #endif
